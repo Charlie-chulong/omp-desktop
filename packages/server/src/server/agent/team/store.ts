@@ -3,6 +3,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import {
+  TEAM_LIMITS,
   isTeamCodexModel,
   TeamAccountIdSchema,
   TeamAgentIdSchema,
@@ -75,6 +76,9 @@ const approvalAuditSchema = z
   })
   .strict();
 
+export const MAX_REPORTS = 64;
+export const REPORT_BYTES = 64 * 1024;
+
 const cycleSchema = z
   .object({
     number: z.int().positive(),
@@ -82,8 +86,9 @@ const cycleSchema = z
     phase: TeamPhaseSchema,
     error: z.string().nullable(),
     workers: z.array(workerSchema).max(64),
-    messages: z.array(TeamMessageSchema.extend({ key: z.string() })).max(256),
-    notes: z.array(TeamNoteSchema).max(64),
+    messages: z.array(TeamMessageSchema.extend({ key: z.string() })).max(TEAM_LIMITS.messages),
+    notes: z.array(TeamNoteSchema).max(TEAM_LIMITS.notes),
+    reports: z.array(TeamNoteSchema).max(MAX_REPORTS).optional(),
     resultRevision: revision,
     reviewedRevision: revision,
     reviewGate: z.literal(true).optional(),

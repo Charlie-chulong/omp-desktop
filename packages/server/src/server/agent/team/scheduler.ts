@@ -1,8 +1,10 @@
 import {
+  TEAM_LIMITS,
   TeamAgentIdSchema,
   TeamDifficultySchema,
   TeamReviewFocusSchema,
   TeamWorkerSpeedSchema,
+  teamText,
   type TeamDifficulty,
 } from "@omp-desktop/protocol/agent-team";
 import { z } from "zod";
@@ -34,15 +36,9 @@ const workerAssignmentFields = {
     .max(80)
     .describe("A unique assignment key. Reuse it only to retry the same request."),
   name: z.string().trim().min(1).max(120).describe("Short display name for the Worker."),
-  assignment: z
-    .string()
-    .min(1)
-    .max(8192)
-    .refine(
-      (value) => Buffer.byteLength(value, "utf8") <= 8192,
-      "Assignment must not exceed 8192 UTF-8 bytes",
-    )
-    .describe("The task and expected deliverable for the Worker."),
+  assignment: teamText("assignment", TEAM_LIMITS.assignmentBytes, false).describe(
+    `The task and expected deliverable for the Worker. At most ${TEAM_LIMITS.assignmentBytes} UTF-8 bytes.`,
+  ),
   dependsOn: z
     .array(TeamAgentIdSchema.toLowerCase())
     .transform(uniqueSorted)

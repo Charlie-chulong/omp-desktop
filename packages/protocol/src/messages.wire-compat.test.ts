@@ -1,6 +1,12 @@
 import { describe, expect, test } from "vitest";
 import { z } from "zod";
-import { defaultTeamSetup } from "./agent-team.js";
+import {
+  TeamCheckpointSchema,
+  TeamRequestSchema,
+  TeamReviewReportSchema,
+  defaultTeamSetup,
+  teamText,
+} from "./agent-team.js";
 import {
   AgentSnapshotPayloadSchema,
   AgentTimelineItemPayloadSchema,
@@ -152,6 +158,68 @@ describe("wire schema compatibility", () => {
         input: { op: "savePreset", name: "Legacy", setup: defaultTeamSetup(), expectedRevision: 0 },
       },
     });
+  });
+
+  test("Team messages, notes and review evidence use UTF-8 limits and retain trim semantics", () => {
+    const leadId = "00000000-0000-4000-8000-000000000001";
+    const send = { op: "sendMessage", leadId, to: "lead" };
+    const note = { op: "setNote", leadId, key: "plan" };
+    const text = "界".repeat(2730) + "ab";
+    const value = ` ${"界".repeat(5460)}abc`;
+    expect(TeamRequestSchema.parse({ ...send, text: ` ${text} ` })).toEqual({ ...send, text });
+    expect(() => TeamRequestSchema.parse({ ...send, text: text + "x" })).toThrow(
+      /message text.*8193 UTF-8 bytes.*8192 UTF-8 bytes.*Shorten.*put_report/,
+    );
+    expect(TeamRequestSchema.parse({ ...note, value })).toEqual({ ...note, value });
+    expect(() => TeamRequestSchema.parse({ ...note, value: value + "x" })).toThrow(
+      /note value.*16385 UTF-8 bytes.*16384 UTF-8 bytes/,
+    );
+    const report = { verdict: "pass", evidence: text + text };
+    expect(TeamReviewReportSchema.parse(report)).toEqual(report);
+    expect(() =>
+      TeamReviewReportSchema.parse({ ...report, evidence: report.evidence + "x" }),
+    ).toThrow(/review evidence.*16385 UTF-8 bytes.*16384 UTF-8 bytes/);
+    expect(TeamRequestSchema.safeParse({ ...send, text: " " }).success).toBe(false);
+    expect(TeamRequestSchema.safeParse({ ...note, value: "" }).success).toBe(false);
+    expect(TeamReviewReportSchema.safeParse({ ...report, evidence: " " }).success).toBe(false);
+  });
+
+  test("Team text advertises byte limits without directing oversized reports back to reports", () => {
+    const report = teamText("report", 4);
+    expect(z.toJSONSchema(report).description).toContain("4 UTF-8 bytes");
+    const parsed = report.safeParse("abcde");
+    if (parsed.success) throw new Error("Expected an oversized report to fail");
+    expect(parsed.error.issues[0]?.message).toMatch(
+      /report.*5 UTF-8 bytes.*4 UTF-8 bytes.*Shorten it\.$/,
+    );
+  });
+
+  test("Team checkpoints retain empty fields and bound each field in UTF-8 bytes", () => {
+    const empty = { summary: "", nextSteps: "", blocker: null };
+    expect(TeamCheckpointSchema.parse(empty)).toEqual(empty);
+    const fields = { summary: 8192, nextSteps: 8192, blocker: 4096 };
+    for (const [field, bytes] of Object.entries(fields)) {
+      const value = "é".repeat(bytes / 2);
+      const checkpoint = { ...empty, [field]: value };
+      expect(TeamCheckpointSchema.parse(checkpoint)).toEqual(checkpoint);
+      expect(TeamCheckpointSchema.safeParse({ ...empty, [field]: value + "x" }).success).toBe(
+        false,
+      );
+    }
+  });
+
+  test("Team activity preserves optional page sizes and caps positive integers at 100", () => {
+    const activity = { op: "activity", leadId: "00000000-0000-4000-8000-000000000001", cycle: 1 };
+    expect(TeamRequestSchema.parse(activity)).toEqual(activity);
+    for (const limit of [1, 20, 21, 100, 101, 1000]) {
+      expect(TeamRequestSchema.parse({ ...activity, limit })).toEqual({
+        ...activity,
+        limit: Math.min(limit, 100),
+      });
+    }
+    for (const limit of [0, -1, 1.5, "20"]) {
+      expect(TeamRequestSchema.safeParse({ ...activity, limit }).success).toBe(false);
+    }
   });
 
   test("production WebSocket validation keeps the Team account selection capability", () => {

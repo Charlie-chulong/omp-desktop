@@ -184,7 +184,13 @@ Only the leader can dispatch an independent Reviewer, with `role: "reviewer"`, a
 
 A Worker keeps its final result when native retry recovery, context compaction, runtime notices, or tool completion updates arrive after its answer. Only a new, non-synthetic running tool call discards pre-tool progress; a tool-only turn without a final answer still fails.
 
+For OMP Workers, **Persistent** is selected at startup, including on resume. Desktop checks model support and the effective level before work begins. It does not grant Workers permission to change their thinking level at runtime.
+
 The **Team workbench** combines the roster and mailbox in **Team activity**. Expand **Shared notes** above the feed to read, add, edit, or delete notes during an active or paused cycle. OMP teammates can read these notes, and newly launched Antigravity CLI Workers receive them automatically. The same mailbox and notes are available through `team_send_message`, `team_read_mailbox`, and `team_notes`.
+
+Each cycle holds 2,048 messages (8 KiB each) and 256 shared note keys (16 KiB each), measured in UTF-8. `team_list` shows remaining capacity, with warnings at 80% and 95%. Reading messages does not free slots. Use a new key for each message and reuse it only for an identical retry. When notes are full, update an existing key. When messages are full, use shared notes or a checkpoint instead of retrying. Mailbox pages default to 20 messages and stop at 100 or a 64 KiB page budget; follow `nextCursor` while `hasMore` is true.
+
+For a long report shared with the entire Team, use `team_notes` with `action: "put_report"`, a unique `key` and a `value` of up to 64 KiB. Send only the summary and key. `list_reports` lists keys and sizes; `get_report` reads one by key. Reports are immutable, separate from ordinary notes and limited to 64 per cycle. Do not put private messages in a shared report. Assignments and follow-ups allow 32 KiB each; review evidence and final summaries allow 16 KiB each.
 
 Start a message with `@` to pick a recipient, or type `@name` followed by a space and your message. Messages to the leader wake an idle leader by default. Messages to everyone or to an individual Worker do not. Open the recipient picker to change the wake setting for the leader or everyone. **Send feedback to lead** keeps the selected Worker's name in the message but addresses it to the leader. You can also send follow-up instructions in the leader's conversation without interrupting running Workers.
 
