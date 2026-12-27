@@ -1231,10 +1231,13 @@ function normalizeOmpThinkingOption(value: string | null | undefined): OmpThinki
 
 function resolveLaunchThinkingOption(
   value: string | null | undefined,
+  team?: { worker?: OmpStartSessionInput["desktopTeamWorker"] } | null,
+  history = false,
 ): OmpThinkingLevel | undefined {
   const normalized = normalizeOmpThinkingOption(value);
-  // Persistent is applied after launch when the live model can be checked.
-  return normalized === "persistent" ? undefined : (normalized ?? undefined);
+  // Workers cannot change thinking over RPC. Other sessions opt in after checking the live model.
+  if (normalized === "persistent" && (history || !team?.worker)) return undefined;
+  return normalized ?? undefined;
 }
 
 function assertOmpPersistentThinkingSupported(model: OmpModel | null | undefined): void {
@@ -1642,7 +1645,6 @@ function buildResumeStartInput(input: {
     session: input.sessionFile,
     autoTitle: input.resumeConfig.config.internal !== true && input.purpose !== "history",
     model: input.resumeConfig.model,
-    thinkingOptionId: resolveLaunchThinkingOption(input.resumeConfig.thinkingOptionId),
     ...(input.launchMode.modeId ? { modeId: input.launchMode.modeId } : {}),
     ...(input.launchMode.extraArgs ? { extraArgs: input.launchMode.extraArgs } : {}),
     systemPrompt: input.resumeConfig.config.sandbox
@@ -3646,8 +3648,9 @@ export class OmpAgentSession implements AgentSession {
     }
     // This read follows the initial write on both create and resume, and runs
     // again before every Team prompt. A tier write receipt alone cannot prove activity.
-    if (role === "team-worker" && this.workerSpeed) {
-      this.assertTeamWorkerSpeed(state, this.config.model, this.workerSpeed);
+    if (role === "team-worker") {
+      this.assertTeamWorkerThinking(state);
+      if (this.workerSpeed) this.assertTeamWorkerSpeed(state, this.config.model, this.workerSpeed);
     }
     if (this.activeWorkflowMode || state.goal?.enabled || state.goal?.goal?.status === "active") {
       throw new Error("Exit native OMP Plan and Goal modes before using Team");
@@ -3661,6 +3664,19 @@ export class OmpAgentSession implements AgentSession {
         ? OMP_TEAM_WORKER_TOOL_NAMES
         : OMP_TEAM_LEAD_TOOL_NAMES;
     return toolNames.filter((name) => !this.disabledBuiltInTools.includes(name));
+  }
+
+  private assertTeamWorkerThinking(state: OmpSessionState): void {
+    if (this.config.thinkingOptionId !== "persistent") {
+      if (state.thinkingLevel === "persistent") {
+        throw new Error("OMP Team Worker started with unrequested Persistent thinking");
+      }
+      return;
+    }
+    assertOmpPersistentThinkingSupported(state.model);
+    if (modelToId(state.model) !== this.config.model || state.thinkingLevel !== "persistent") {
+      throw new Error("OMP Team Worker did not confirm Persistent thinking for the assigned model");
+    }
   }
 
   async verifyTeamWorkerSpeed(modelId: string, expected: OmpFastModeSelection): Promise<void> {
@@ -3924,6 +3940,16 @@ export class OmpAgentSession implements AgentSession {
     this.refreshFeatures();
   }
 
+  private async initializeThinking(): Promise<void> {
+    if (this.desktopTeam?.worker) {
+      this.assertTeamWorkerThinking(this.state);
+    } else if (this.config.thinkingOptionId === "persistent") {
+      await this.setThinkingSelection("persistent", false);
+    } else {
+      await this.resetUnexpectedPersistentThinking();
+    }
+  }
+
   async initialize(deferredWorkflow?: OmpWorkflowSelection): Promise<void> {
     await this.subagentSubscription;
     const explicitTitle = this.config.title?.trim();
@@ -3936,11 +3962,7 @@ export class OmpAgentSession implements AgentSession {
       await this.setTitle(explicitTitle);
     await this.pinInitialOAuthAccount();
     if (this.purpose !== "history") {
-      if (this.config.thinkingOptionId === "persistent") {
-        await this.setThinkingSelection("persistent", false);
-      } else {
-        await this.resetUnexpectedPersistentThinking();
-      }
+      await this.initializeThinking();
       await this.applyConfiguredFastMode();
       const plan = this.runtimeSession.plan;
       if (this.resumedSession) {
@@ -7627,7 +7649,7 @@ export class OmpAgentClient implements AgentClient {
       enableBtw: config.internal !== true,
       enableGoalContinuation: config.internal !== true,
       model: config.model,
-      thinkingOptionId: resolveLaunchThinkingOption(config.thinkingOptionId),
+      thinkingOptionId: resolveLaunchThinkingOption(config.thinkingOptionId, desktopTeam),
       noSession: config.internal === true || options?.persistSession === false,
       autoTitle: config.internal !== true && options?.persistSession !== false,
       modeId: launchMode.modeId,
@@ -7787,6 +7809,11 @@ export class OmpAgentClient implements AgentClient {
         launchMode,
         purpose: options?.purpose,
       }),
+      thinkingOptionId: resolveLaunchThinkingOption(
+        resumeConfig.thinkingOptionId,
+        desktopTeam,
+        history,
+      ),
       ...(desktopTeam?.worker && !history
         ? {
             desktopTeamWorker: desktopTeam.worker,

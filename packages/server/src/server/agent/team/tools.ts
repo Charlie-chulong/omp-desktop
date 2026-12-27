@@ -1,5 +1,7 @@
 import { z } from "zod";
 import {
+  TEAM_LIMITS,
+  teamText,
   TeamAgentIdSchema,
   TeamCheckpointSchema,
   TeamReviewReportSchema,
@@ -7,7 +9,7 @@ import {
 import type { PaseoToolCatalog, PaseoToolDefinition } from "../tools/types.js";
 import type { TeamService } from "./service.js";
 import { teamDispatchSchema, teamWorkerDispatchSchema } from "./scheduler.js";
-import type { TeamWorker } from "./store.js";
+import { MAX_REPORTS, REPORT_BYTES, type TeamWorker } from "./store.js";
 import {
   TeamNotesSchema,
   TeamNotesToolParameters,
@@ -16,15 +18,8 @@ import {
   readTeamMailbox,
   readWriteTeamNotes,
   sendTeamMessage,
+  teamCapacity,
 } from "./communication.js";
-
-function boundedText(maxBytes: number) {
-  return z
-    .string()
-    .trim()
-    .min(1)
-    .refine((text) => Buffer.byteLength(text) <= maxBytes, `Text exceeds ${maxBytes} bytes`);
-}
 
 export function createTeamToolCatalog(
   service: TeamService,
@@ -84,6 +79,7 @@ export function createTeamToolCatalog(
       return {
         leadId,
         cycle: cycle.number,
+        capacity: teamCapacity(cycle),
         reviewGate: rows.cycle!.reviewGate,
         ...(canDelegate && {
           modelRouting: state!.setup.modelRouting,
@@ -106,19 +102,19 @@ export function createTeamToolCatalog(
   );
   define(
     "team_send_message",
-    'Send a private or broadcast message. Omit urgent or pass null for an ordinary message, which does not start or interrupt turns. A Worker can set urgent:true only when sending directly to "lead"; it wakes the Lead once idle.',
+    `Send up to ${TEAM_LIMITS.messageBytes} UTF-8 bytes (~${Math.floor(TEAM_LIMITS.messageBytes / 3)} common Chinese characters). Use a fresh key per message; reuse only for identical retries. Check team_list capacity (${TEAM_LIMITS.messages} messages per cycle). For long shared reports send a summary and team_notes report key. Only Workers sending directly to "lead" may set urgent:true to wake the idle Lead. Ordinary messages do not start or interrupt turns.`,
     TeamSendMessageSchema,
     (input, signal) => sendTeamMessage(service, leadId, agentId, input, signal),
   );
   define(
     "team_read_mailbox",
-    "Read messages addressed to you. Call with {} for the first page, or pass null for after. When hasMore is true, pass nextCursor as after. Omit limit or pass null for up to 20 messages.",
+    `Read your mailbox. Default ${TEAM_LIMITS.pageSize}, capped at ${TEAM_LIMITS.maxPageSize} and a byte budget. Start with {}. While hasMore, pass nextCursor as after.`,
     TeamReadMailboxSchema,
     (input, signal) => readTeamMailbox(service, leadId, agentId, input, signal),
   );
   define(
     "team_notes",
-    'Manage shared notes. "list" needs neither key nor value; "get" and "delete" require key but not value; "set" requires both key and value. Omit unused fields or pass null.',
+    `Shared with the whole Team this cycle. list returns notes or keys for large collections; get/delete by key; set by key and value (${TEAM_LIMITS.noteBytes} UTF-8 bytes, ${TEAM_LIMITS.notes} keys). For long reports use put_report with a new key and value (${REPORT_BYTES} UTF-8 bytes, ${MAX_REPORTS} immutable reports), list_reports for keys, get_report by key. Omit unused fields or pass null.`,
     TeamNotesSchema,
     (input, signal) => readWriteTeamNotes(service, leadId, agentId, input, signal),
     TeamNotesToolParameters,
@@ -158,7 +154,7 @@ export function createTeamToolCatalog(
         .object({
           workerId: TeamAgentIdSchema,
           key: z.string().trim().min(1).max(80),
-          assignment: boundedText(8192),
+          assignment: teamText("assignment", TEAM_LIMITS.assignmentBytes),
         })
         .strict(),
       ({ workerId, key, assignment }, signal) =>
@@ -193,7 +189,7 @@ export function createTeamToolCatalog(
       "Finish the final Team delivery after verifying results and satisfying the review gate, if enabled. Completion is committed only when your current turn ends successfully. Use team_wait_for_user instead for an intermediate decision.",
       z
         .object({
-          summary: boundedText(4096),
+          summary: teamText("summary", TEAM_LIMITS.summaryBytes),
         })
         .strict(),
       async ({ summary }) => {

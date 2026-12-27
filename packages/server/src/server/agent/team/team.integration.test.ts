@@ -2181,7 +2181,13 @@ describe("OMP Team over the Desktop daemon", () => {
       const [first, second] = await dispatch(lead, assignment("sender"), assignment("peer"));
       const sender = await runtime.turn(first!.workerId);
       const peer = await runtime.turn(second!.workerId);
-      const message = { key: "private", to: "lead", text: "The first sample is ready for you." };
+      const message = { key: "private", to: "lead", text: "汉".repeat(2730) + "ab" };
+      await hostReject(
+        sender,
+        "team_send_message",
+        { ...message, text: message.text + "c" },
+        /8193/,
+      );
       const sent = await hostResult(sender, "team_send_message", { ...message, urgent: null });
       expect(await hostResult(sender, "team_send_message", message)).toEqual(sent);
       await hostReject(
@@ -2210,7 +2216,7 @@ describe("OMP Team over the Desktop daemon", () => {
         messages: [{ text: message.text, senderId: first!.workerId, recipients: [leadId] }],
       });
       expect(
-        await hostResult(lead, "team_read_mailbox", { after: mailbox.nextCursor }),
+        await hostResult(lead, "team_read_mailbox", { after: mailbox.nextCursor, limit: 999 }),
       ).toMatchObject({
         hasMore: false,
         messages: [
@@ -2226,6 +2232,31 @@ describe("OMP Team over the Desktop daemon", () => {
       });
       expect(await hostResult(sender, "team_notes", { action: "get", key: "format" })).toEqual({
         note: { key: "format", value: "One note per line." },
+      });
+      const report = { key: "details", value: "依据".repeat(4000) };
+      await hostResult(peer, "team_notes", { action: "put_report", ...report });
+      expect(await hostResult(lead, "team_notes", { action: "list_reports" })).toEqual({
+        reports: [{ key: report.key, bytes: 24000 }],
+      });
+      await hostReject(
+        sender,
+        "team_notes",
+        {
+          action: "put_report",
+          key: report.key,
+          value: "changed",
+        },
+        /already used/,
+      );
+      expect(
+        await hostResult(lead, "team_notes", { action: "get_report", key: report.key }),
+      ).toEqual({ report });
+      expect(await hostResult(lead, "team_list")).toMatchObject({
+        capacity: {
+          messages: { used: 2, remaining: 2046 },
+          notes: { used: 1, remaining: 255 },
+          reports: { used: 1, remaining: 63 },
+        },
       });
       const activity = await client.requestAgentTeam({ op: "activity", leadId, cycle: 1 });
       expect(activity).toMatchObject({

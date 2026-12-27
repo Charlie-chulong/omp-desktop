@@ -257,7 +257,7 @@ describe("OMP session startup speed", () => {
   });
 });
 
-describe("OMP Team Worker startup speed", () => {
+describe("OMP Team Worker startup", () => {
   function setupWorker(runtime = new FakeOmp()) {
     runtime.supportsDesktopTeamWorkflow = true;
     runtime.setInitialModel(ultraModel);
@@ -273,6 +273,114 @@ describe("OMP Team Worker startup speed", () => {
     };
     return { client, runtime, config, launch };
   }
+
+  async function writeWorkerSession() {
+    const nativeHandle = join(directory, "session.jsonl");
+    const handle = { provider: "omp", sessionId: "omp-session-1", nativeHandle } as const;
+    await writeFile(
+      nativeHandle,
+      JSON.stringify({ type: "session", id: handle.sessionId, cwd: directory }) + "\n",
+    );
+    return handle;
+  }
+
+  const persistentModel = {
+    ...ultraModel,
+    id: "gpt-6.3-astra",
+    reasoning: true,
+    thinking: { efforts: ["high", "persistent"], defaultLevel: "high" },
+  };
+
+  function setupPersistentWorker() {
+    const worker = setupWorker();
+    worker.runtime.setInitialModel(persistentModel);
+    worker.runtime.initialThinkingLevel = "persistent";
+    worker.config.model = "openai-codex/gpt-6.3-astra";
+    worker.config.thinkingOptionId = "persistent";
+    worker.config.featureValues = { fast_mode: "on" };
+    return worker;
+  }
+
+  it.each([true, false])(
+    "launches Persistent with Fast on the first attempt without a thinking RPC (readOnly=%s)",
+    async (readOnly) => {
+      const { client, runtime, config, launch } = setupPersistentWorker();
+      launch.desktopTeam.worker.readOnly = readOnly;
+      const start = vi.spyOn(runtime, "startSession");
+      const session = await client.createSession(config, launch);
+      try {
+        expect(start).toHaveBeenCalledTimes(1);
+        expect(start).toHaveBeenCalledWith(
+          expect.objectContaining({
+            desktopTeamWorker: { readOnly },
+            thinkingOptionId: "persistent",
+          }),
+        );
+        await expect(session.getRuntimeInfo()).resolves.toMatchObject({
+          model: config.model,
+          thinkingOptionId: "persistent",
+        });
+        await session.verifyTeamWorkerSpeed!(config.model!, "on");
+        await expect(session.setThinkingOption!("high")).rejects.toThrow(/Worker/);
+        expect(runtime.latestSession().setThinkingLevelRequests).toEqual([]);
+      } finally {
+        await session.close();
+      }
+    },
+  );
+
+  it.each([
+    { model: { ...persistentModel, reasoning: false }, level: "high", error: /unavailable/ },
+    { model: persistentModel, level: "high", error: /did not confirm Persistent/ },
+    { model: { ...persistentModel, id: "fallback" }, level: "persistent", error: /assigned model/ },
+  ] as const)(
+    "rejects incompatible Persistent state before prompting: $error",
+    async ({ model, level, error }) => {
+      const { client, runtime, config, launch } = setupPersistentWorker();
+      runtime.setInitialModel(model);
+      runtime.initialThinkingLevel = level;
+      config.featureValues = {};
+      await expect(client.createSession(config, launch)).rejects.toThrow(error);
+      expect(runtime.latestSession().setThinkingLevelRequests).toEqual([]);
+      expect(runtime.latestSession().closed).toBe(true);
+      expect(runtime.latestSession().prompts).toEqual([]);
+    },
+  );
+
+  it("fails closed instead of changing an inherited Persistent level over Worker RPC", async () => {
+    const { client, runtime, config, launch } = setupPersistentWorker();
+    config.thinkingOptionId = "high";
+    await expect(client.createSession(config, launch)).rejects.toThrow(/unrequested Persistent/);
+    expect(runtime.latestSession().setThinkingLevelRequests).toEqual([]);
+    expect(runtime.latestSession().prompts).toEqual([]);
+  });
+
+  it("reapplies Persistent only for live Worker resume, not history reads", async () => {
+    const { client, runtime, config, launch } = setupPersistentWorker();
+    const handle = await writeWorkerSession();
+    runtime.initialThinkingLevel = "high";
+    const history = await client.resumeSession(handle, config, launch, { purpose: "history" });
+    expect(runtime.recordedLaunches[0]!.thinkingOptionId).toBeUndefined();
+    expect(runtime.latestSession().setThinkingLevelRequests).toEqual([]);
+    await history.close();
+
+    runtime.initialThinkingLevel = "persistent";
+    const session = await client.resumeSession(handle, config, launch);
+    try {
+      expect(runtime.recordedLaunches[1]!.thinkingOptionId).toBe("persistent");
+      expect(runtime.latestSession().setThinkingLevelRequests).toEqual([]);
+      await expect(session.getRuntimeInfo()).resolves.toMatchObject({
+        thinkingOptionId: "persistent",
+      });
+      runtime.latestSession().state.thinkingLevel = "high";
+      await expect(session.startTurn("read", { desktopTeamBrief: "Inspect only" })).rejects.toThrow(
+        /did not confirm Persistent/,
+      );
+      expect(runtime.latestSession().prompts).toEqual([]);
+    } finally {
+      await session.close();
+    }
+  });
 
   it.each([
     { failure: "lost write response", reported: undefined },
@@ -373,12 +481,7 @@ describe("OMP Team Worker startup speed", () => {
       const { client, runtime, config, launch } = setupWorker();
       runtime.setInitialFastModeTier("ultrafast");
       config.featureValues = { fast_mode: selection };
-      const nativeHandle = join(directory, "session.jsonl");
-      const handle = { provider: "omp", sessionId: "omp-session-1", nativeHandle } as const;
-      await writeFile(
-        nativeHandle,
-        JSON.stringify({ type: "session", id: handle.sessionId, cwd: directory }) + "\n",
-      );
+      const handle = await writeWorkerSession();
       const history = await client.resumeSession(handle, config, launch, { purpose: "history" });
       expect(runtime.latestSession().state.fastModeTier).toBe("ultrafast");
       expect(runtime.latestSession().setFastModeTierRequests).toEqual([]);
